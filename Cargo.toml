@@ -1,0 +1,8 @@
+[package]
+name = "convex_hull"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kurbo = "0.13"
+poly-cool = "0.3"
