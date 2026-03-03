@@ -1,4 +1,4 @@
-use convex_hull::{convex_hull, convex_hull_debug, split_at_inflections, HullSegment, MonotoneArc};
+use convex_hull::{HullSegment, MonotoneArc, convex_hull, convex_hull_debug, split_at_inflections};
 use kurbo::{CubicBez, ParamCurve, Point};
 use std::fmt::Write as FmtWrite;
 use std::fs;
@@ -120,15 +120,7 @@ fn svg_path(svg: &mut String, d: &str, fill: &str, stroke: &str, stroke_width: f
 }
 
 /// Emit an SVG `<line>` element.
-fn svg_line(
-    svg: &mut String,
-    x1: f64,
-    y1: f64,
-    x2: f64,
-    y2: f64,
-    stroke: &str,
-    stroke_width: f64,
-) {
+fn svg_line(svg: &mut String, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &str, stroke_width: f64) {
     write!(
         svg,
         "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"/>\n",
@@ -548,19 +540,9 @@ fn make_deep_single_dent() -> Vec<CubicBez> {
         CubicBez::new((0.0, 1.0), (-k, 1.0), (-1.0, k), (-1.0, 0.0)),
         CubicBez::new((-1.0, 0.0), (-1.0, -k), (-k, -1.0), (0.0, -1.0)),
         // Seg A: (0,-1) -> (mx, my), tangent starts horizontal right, ends at 45 deg
-        CubicBez::new(
-            (0.0, -1.0),
-            (h, -1.0),
-            (mx - h * s2, my - h * s2),
-            (mx, my),
-        ),
+        CubicBez::new((0.0, -1.0), (h, -1.0), (mx - h * s2, my - h * s2), (mx, my)),
         // Seg B: (mx, my) -> (1,0), tangent starts at 45 deg, ends vertical up
-        CubicBez::new(
-            (mx, my),
-            (mx + h * s2, my + h * s2),
-            (1.0, -h),
-            (1.0, 0.0),
-        ),
+        CubicBez::new((mx, my), (mx + h * s2, my + h * s2), (1.0, -h), (1.0, 0.0)),
     ]
 }
 
@@ -576,19 +558,9 @@ fn make_peanut() -> Vec<CubicBez> {
 
     vec![
         // Seg 0: right waist (0.3, 0) -> top-right (r, r), tangent up
-        CubicBez::new(
-            (wx, 0.0),
-            (wx, h_waist),
-            (r, r - h_bulge),
-            (r, r),
-        ),
+        CubicBez::new((wx, 0.0), (wx, h_waist), (r, r - h_bulge), (r, r)),
         // Seg 1: top-right (r, r) -> top (0, r+0.5)
-        CubicBez::new(
-            (r, r),
-            (r, r + h_bulge),
-            (h_bulge, r + 0.5),
-            (0.0, r + 0.5),
-        ),
+        CubicBez::new((r, r), (r, r + h_bulge), (h_bulge, r + 0.5), (0.0, r + 0.5)),
         // Seg 2: top (0, r+0.5) -> top-left (-r, r)
         CubicBez::new(
             (0.0, r + 0.5),
@@ -597,19 +569,9 @@ fn make_peanut() -> Vec<CubicBez> {
             (-r, r),
         ),
         // Seg 3: top-left (-r, r) -> left waist (-0.3, 0), tangent down
-        CubicBez::new(
-            (-r, r),
-            (-r, r - h_bulge),
-            (-wx, h_waist),
-            (-wx, 0.0),
-        ),
+        CubicBez::new((-r, r), (-r, r - h_bulge), (-wx, h_waist), (-wx, 0.0)),
         // Seg 4: left waist (-0.3, 0) -> bottom-left (-r, -r), tangent down
-        CubicBez::new(
-            (-wx, 0.0),
-            (-wx, -h_waist),
-            (-r, -r + h_bulge),
-            (-r, -r),
-        ),
+        CubicBez::new((-wx, 0.0), (-wx, -h_waist), (-r, -r + h_bulge), (-r, -r)),
         // Seg 5: bottom-left (-r, -r) -> bottom (0, -r-0.5)
         CubicBez::new(
             (-r, -r),
@@ -625,12 +587,7 @@ fn make_peanut() -> Vec<CubicBez> {
             (r, -r),
         ),
         // Seg 7: bottom-right (r, -r) -> right waist (0.3, 0), tangent up
-        CubicBez::new(
-            (r, -r),
-            (r, -r + h_bulge),
-            (wx, -h_waist),
-            (wx, 0.0),
-        ),
+        CubicBez::new((r, -r), (r, -r + h_bulge), (wx, -h_waist), (wx, 0.0)),
     ]
 }
 
@@ -765,10 +722,13 @@ fn make_limacon() -> Vec<CubicBez> {
 
     // Sample 5 points around the limacon (t=0..2π)
     let ts: Vec<f64> = (0..=4).map(|i| i as f64 * 2.0 * PI / 4.0).collect();
-    let pts: Vec<Point> = ts.iter().map(|&t| {
-        let r = b + a * t.cos();
-        Point::new(r * t.cos(), r * t.sin())
-    }).collect();
+    let pts: Vec<Point> = ts
+        .iter()
+        .map(|&t| {
+            let r = b + a * t.cos();
+            Point::new(r * t.cos(), r * t.sin())
+        })
+        .collect();
 
     // Compute tangents at each sample: d/dt [r cos t, r sin t]
     // dr/dt = -a sin t
@@ -776,12 +736,19 @@ fn make_limacon() -> Vec<CubicBez> {
     //       = sin t (-a cos t - b - a cos t) = sin t (-b - 2a cos t)
     // dy/dt = dr/dt * sin t + r cos t = -a sin²t + (b + a cos t) cos t
     //       = -a sin²t + b cos t + a cos²t = a cos 2t + b cos t
-    let tangents: Vec<(f64, f64)> = ts.iter().map(|&t| {
-        let dx = t.sin() * (-b - 2.0 * a * t.cos());
-        let dy = a * (2.0 * t.cos() * t.cos() - 1.0) + b * t.cos();
-        let mag = (dx * dx + dy * dy).sqrt();
-        if mag < 1e-12 { (1.0, 0.0) } else { (dx / mag, dy / mag) }
-    }).collect();
+    let tangents: Vec<(f64, f64)> = ts
+        .iter()
+        .map(|&t| {
+            let dx = t.sin() * (-b - 2.0 * a * t.cos());
+            let dy = a * (2.0 * t.cos() * t.cos() - 1.0) + b * t.cos();
+            let mag = (dx * dx + dy * dy).sqrt();
+            if mag < 1e-12 {
+                (1.0, 0.0)
+            } else {
+                (dx / mag, dy / mag)
+            }
+        })
+        .collect();
 
     // Build 4 cubic segments using Hermite-to-Bezier conversion.
     // Arc length between samples: 2π/4 spacing.
@@ -825,8 +792,8 @@ fn make_trefoil() -> Vec<CubicBez> {
 
     let r_outer = 1.2_f64; // lobe tip radius
     let r_inner = 0.25_f64; // inner node radius (near but not at origin)
-    let h_outer = 0.7_f64;  // handle at outer tip
-    let h_inner = 0.5_f64;  // handle at inner node
+    let h_outer = 0.7_f64; // handle at outer tip
+    let h_inner = 0.5_f64; // handle at inner node
 
     // 6 alternating points: inner(0°), outer(60°), inner(120°), outer(180°), ...
     // Wait — for a proper trefoil we want outer tips at 90°, 210°, 330°
@@ -838,7 +805,9 @@ fn make_trefoil() -> Vec<CubicBez> {
         .collect();
     let node_radii = [r_inner, r_outer, r_inner, r_outer, r_inner, r_outer];
 
-    let pts: Vec<Point> = node_angles.iter().zip(node_radii.iter())
+    let pts: Vec<Point> = node_angles
+        .iter()
+        .zip(node_radii.iter())
         .map(|(&a, &r)| Point::new(r * a.cos(), r * a.sin()))
         .collect();
 
@@ -860,14 +829,22 @@ fn make_trefoil() -> Vec<CubicBez> {
         let tx0 = next.x - prev.x;
         let ty0 = next.y - prev.y;
         let mag0 = (tx0 * tx0 + ty0 * ty0).sqrt();
-        let (tx0, ty0) = if mag0 > 1e-12 { (tx0 / mag0, ty0 / mag0) } else { (1.0, 0.0) };
+        let (tx0, ty0) = if mag0 > 1e-12 {
+            (tx0 / mag0, ty0 / mag0)
+        } else {
+            (1.0, 0.0)
+        };
 
         let prev3 = pts[i];
         let next3 = pts[(i + 2) % n];
         let tx3 = next3.x - prev3.x;
         let ty3 = next3.y - prev3.y;
         let mag3 = (tx3 * tx3 + ty3 * ty3).sqrt();
-        let (tx3, ty3) = if mag3 > 1e-12 { (tx3 / mag3, ty3 / mag3) } else { (1.0, 0.0) };
+        let (tx3, ty3) = if mag3 > 1e-12 {
+            (tx3 / mag3, ty3 / mag3)
+        } else {
+            (1.0, 0.0)
+        };
 
         // Handle length proportional to chord
         let chord = ((p3.x - p0.x).powi(2) + (p3.y - p0.y).powi(2)).sqrt();
@@ -912,15 +889,15 @@ fn make_asymmetric_dent() -> Vec<CubicBez> {
     let h_normal = k; // circle arc handle for 90° segment
     let h_dent = 0.20; // handle length for dent sub-arcs
 
-    let p_0 = circle_pt(0.0);    // (1, 0)
+    let p_0 = circle_pt(0.0); // (1, 0)
     let p_40 = circle_pt(40.0);
-    let p_90 = circle_pt(90.0);  // (0, 1)
+    let p_90 = circle_pt(90.0); // (0, 1)
     let p_180 = circle_pt(180.0); // (-1, 0)
     let p_270 = circle_pt(270.0); // (0, -1)
 
-    let (tan0_x, tan0_y) = circle_tan_ccw(0.0);    // (0, 1)
+    let (tan0_x, tan0_y) = circle_tan_ccw(0.0); // (0, 1)
     let (tan40_x, tan40_y) = circle_tan_ccw(40.0);
-    let (tan90_x, tan90_y) = circle_tan_ccw(90.0);  // (-1, 0)
+    let (tan90_x, tan90_y) = circle_tan_ccw(90.0); // (-1, 0)
     let (tan180_x, tan180_y) = circle_tan_ccw(180.0); // (0, -1)
     let (tan270_x, tan270_y) = circle_tan_ccw(270.0); // (1, 0)
 
@@ -1005,26 +982,11 @@ fn make_elongated_with_dent() -> Vec<CubicBez> {
 
     vec![
         // Q1: (sx, 0) -> (0, sy)
-        CubicBez::new(
-            (sx, 0.0),
-            (sx, k * sy),
-            (sx * k, sy),
-            (0.0, sy),
-        ),
+        CubicBez::new((sx, 0.0), (sx, k * sy), (sx * k, sy), (0.0, sy)),
         // Q2: (0, sy) -> (-sx, 0)
-        CubicBez::new(
-            (0.0, sy),
-            (-sx * k, sy),
-            (-sx, k * sy),
-            (-sx, 0.0),
-        ),
+        CubicBez::new((0.0, sy), (-sx * k, sy), (-sx, k * sy), (-sx, 0.0)),
         // Q3: (-sx, 0) -> (0, -sy)
-        CubicBez::new(
-            (-sx, 0.0),
-            (-sx, -k * sy),
-            (-sx * k, -sy),
-            (0.0, -sy),
-        ),
+        CubicBez::new((-sx, 0.0), (-sx, -k * sy), (-sx * k, -sy), (0.0, -sy)),
         // Dent sub-arc A: (0, -sy) -> dent midpoint
         CubicBez::new(
             (0.0, -sy),
@@ -1166,7 +1128,7 @@ fn make_near_cusp() -> Vec<CubicBez> {
     let tip_y = -1.3_f64;
     let tip_eps = 0.04_f64; // very short handle at the near-cusp tip — nearly degenerate
 
-    let h_top = 0.35_f64;  // horizontal handle at apex (0, top_y)
+    let h_top = 0.35_f64; // horizontal handle at apex (0, top_y)
     let h_side = 0.65_f64; // vertical handle at shoulder
 
     // G1 plan:
@@ -1217,6 +1179,41 @@ fn make_near_cusp() -> Vec<CubicBez> {
             (-wide_x, side_y - h_side),
             (-tip_eps, tip_y),
             (0.0, tip_y),
+        ),
+    ]
+}
+
+fn make_wiggly_5seg() -> Vec<CubicBez> {
+    vec![
+        CubicBez::new(
+            (-1.7516635600000001, -82.21095486),
+            (0.44399545, -66.20706207),
+            (42.157380350000004, -65.90563719000001),
+            (46.37040466, -33.04414787),
+        ),
+        CubicBez::new(
+            (46.37040466, -33.04414787),
+            (49.85648066, -5.85283799),
+            (216.5, -47.74699179),
+            (216.5, 0.0),
+        ),
+        CubicBez::new(
+            (216.5, 0.0),
+            (216.5, 70.62845156),
+            (85.40859090000001, 111.23061242),
+            (49.850724140000004, 70.41853109),
+        ),
+        CubicBez::new(
+            (49.850724140000004, 70.41853109),
+            (3.53423956, 17.258082860000002),
+            (-66.58385386, 60.17025545),
+            (-66.58385386, -10.45819611),
+        ),
+        CubicBez::new(
+            (-66.58385386, -10.45819611),
+            (-66.58385386, -81.08664766),
+            (-17.46878492, -196.7711501),
+            (-1.7516635600000001, -82.21095486),
         ),
     ]
 }
@@ -1356,8 +1353,8 @@ fn make_two_adjacent_dips() -> Vec<CubicBez> {
     let k = 0.5522847498_f64;
     let h_dent = 0.22_f64;
     let h_60arc = 0.36_f64;
-    let dip_r = 0.35_f64;   // deep dip points at 30° and 90°
-    let mid_r = 0.45_f64;   // junction at 60° — well inside circle, below bitangent
+    let dip_r = 0.35_f64; // deep dip points at 30° and 90°
+    let mid_r = 0.45_f64; // junction at 60° — well inside circle, below bitangent
 
     let mut segs = Vec::new();
 
@@ -1378,7 +1375,11 @@ fn make_two_adjacent_dips() -> Vec<CubicBez> {
 
     // 4 dent sub-arcs: 0° → 30°(r=dip_r) → 60°(r=mid_r) → 90°(r=dip_r) → 120°
     let nodes: [(f64, f64); 5] = [
-        (0.0, 1.0), (30.0, dip_r), (60.0, mid_r), (90.0, dip_r), (120.0, 1.0),
+        (0.0, 1.0),
+        (30.0, dip_r),
+        (60.0, mid_r),
+        (90.0, dip_r),
+        (120.0, 1.0),
     ];
     for i in 0..4 {
         let (a0, r0) = nodes[i];
@@ -1455,7 +1456,11 @@ fn make_two_adjacent_dips_asymmetric() -> Vec<CubicBez> {
 
     // 4 dent sub-arcs: 0° → 30°(r=0.25) → 60°(r=0.45) → 90°(r=0.45) → 120°
     let nodes: [(f64, f64); 5] = [
-        (0.0, 1.0), (30.0, 0.25), (60.0, 0.45), (90.0, 0.45), (120.0, 1.0),
+        (0.0, 1.0),
+        (30.0, 0.25),
+        (60.0, 0.45),
+        (90.0, 0.45),
+        (120.0, 1.0),
     ];
     for i in 0..4 {
         let (a0, r0) = nodes[i];
@@ -1511,7 +1516,7 @@ fn test_visual_circle() {
     );
     // Hull should contain arcs
     assert!(
-        count_arcs_in_hull(&hull) >= 4,
+        count_arcs_in_hull(&hull) == 4,
         "Circle hull should have at least 4 arc segments"
     );
 }
@@ -1550,10 +1555,10 @@ fn test_visual_single_dent() {
         arcs.iter().any(|a| !a.convex_outward),
         "Should have concave arcs"
     );
-    // At least one bitangent line
-    assert!(
-        count_lines(&hull) >= 1,
-        "Single dent should produce at least 1 bitangent line, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Single dent should produce exactly 1 bitangent line, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1572,9 +1577,10 @@ fn test_visual_two_opposite_dents() {
         arcs.iter().any(|a| !a.convex_outward),
         "Should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 2,
-        "Two dents should produce at least 2 bitangent lines, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        2,
+        "Two opposite dents should produce exactly 2 bitangent lines, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1593,9 +1599,10 @@ fn test_visual_deep_single_dent() {
         arcs.iter().any(|a| !a.convex_outward),
         "Should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 1,
-        "Deep dent should produce at least 1 bitangent line, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Deep dent should produce exactly 1 bitangent line, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1604,19 +1611,17 @@ fn test_visual_deep_single_dent() {
 #[test]
 fn test_visual_peanut() {
     let segs = make_peanut();
-    let (arcs, hull) = run_and_visualize_debug(
-        "peanut",
-        "Peanut shape (8 segments, narrow waist)",
-        &segs,
-    );
+    let (arcs, hull) =
+        run_and_visualize_debug("peanut", "Peanut shape (8 segments, narrow waist)", &segs);
 
     assert!(
         arcs.iter().any(|a| !a.convex_outward),
         "Peanut should have concave arcs at the waist"
     );
-    assert!(
-        count_lines(&hull) >= 2,
-        "Peanut should produce at least 2 bitangent lines (one per waist side), got {}",
+    assert_eq!(
+        count_lines(&hull),
+        2,
+        "Peanut should produce exactly 2 bitangent lines (one per waist side), got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1635,9 +1640,10 @@ fn test_visual_star_3dents() {
         arcs.iter().any(|a| !a.convex_outward),
         "Star should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 2,
-        "Star with 3 dents should produce at least 2 bitangent lines, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        3,
+        "Star with 3 dents should produce exactly 3 bitangent lines, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1654,6 +1660,12 @@ fn test_visual_figure_8() {
 
     // The hull must be non-empty and all bitangent lines must be supporting.
     assert!(!hull.is_empty(), "Figure-8 hull should not be empty");
+    assert_eq!(
+        count_lines(&hull),
+        0,
+        "Figure-8 hull should have no bitangent lines, got {}",
+        count_lines(&hull)
+    );
     assert_lines_are_supporting(&hull, &segs);
 }
 
@@ -1667,6 +1679,12 @@ fn test_visual_limacon() {
     );
 
     assert!(!hull.is_empty(), "Limacon hull should not be empty");
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Limacon should produce exactly 1 bitangent line, got {}",
+        count_lines(&hull)
+    );
     assert_lines_are_supporting(&hull, &segs);
 }
 
@@ -1680,9 +1698,10 @@ fn test_visual_trefoil() {
     );
 
     assert!(!hull.is_empty(), "Trefoil hull should not be empty");
-    assert!(
-        count_lines(&hull) >= 3,
-        "Trefoil should produce at least 3 bitangent lines (one per concave gap), got {}",
+    assert_eq!(
+        count_lines(&hull),
+        3,
+        "Trefoil should produce exactly 3 bitangent lines (one per concave gap), got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1701,9 +1720,10 @@ fn test_visual_asymmetric_dent() {
         arcs.iter().any(|a| !a.convex_outward),
         "Asymmetric dent should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 1,
-        "Asymmetric dent should produce at least 1 bitangent line, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Asymmetric dent should produce exactly 1 bitangent line, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1722,9 +1742,10 @@ fn test_visual_elongated_with_dent() {
         arcs.iter().any(|a| !a.convex_outward),
         "Elongated shape with dent should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 1,
-        "Elongated shape with dent should produce at least 1 bitangent line, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Elongated shape with dent should produce exactly 1 bitangent line, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1743,9 +1764,10 @@ fn test_visual_three_adjacent_dents() {
         arcs.iter().any(|a| !a.convex_outward),
         "Three-dent shape should have concave arcs"
     );
-    assert!(
-        count_lines(&hull) >= 3,
-        "Three adjacent dents should produce at least 3 bitangent lines (one per dent), got {}",
+    assert_eq!(
+        count_lines(&hull),
+        3,
+        "Three adjacent dents should produce exactly 3 bitangent lines (one per dent), got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1767,9 +1789,10 @@ fn test_visual_deep_w_dents() {
     // The two per-dent bitangents should intersect and be merged into a
     // single bitangent from ~0° to ~180°, or resolved into valid non-crossing
     // bitangents. Either way, all hull lines must be supporting.
-    assert!(
-        count_lines(&hull) >= 1,
-        "Deep W shape should produce at least 1 bitangent line, got {}",
+    assert_eq!(
+        count_lines(&hull),
+        2,
+        "Deep W shape should produce exactly 2 bitangent lines, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1789,8 +1812,13 @@ fn test_visual_near_cusp() {
         arcs.iter().any(|a| a.convex_outward),
         "Near-cusp shape should have convex arcs"
     );
-    // Hull should be non-empty
     assert!(!hull.is_empty(), "Near-cusp hull should not be empty");
+    assert_eq!(
+        count_lines(&hull),
+        0,
+        "Near-cusp hull should have no bitangent lines, got {}",
+        count_lines(&hull)
+    );
     assert_lines_are_supporting(&hull, &segs);
 }
 
@@ -1811,9 +1839,36 @@ fn test_visual_asymmetric_blob() {
         arcs.iter().any(|a| !a.convex_outward),
         "Should have concave arcs"
     );
+    assert_eq!(
+        count_lines(&hull),
+        1,
+        "Asymmetric blob should produce exactly 1 bitangent line, got {}",
+        count_lines(&hull)
+    );
+    assert_lines_are_supporting(&hull, &segs);
+}
+
+#[test]
+fn test_visual_wiggly_5seg() {
+    let segs = make_wiggly_5seg();
+    let (arcs, hull) = run_and_visualize_debug(
+        "wiggly_5seg",
+        "Wiggly 5-segment shape (multiple inflections, concave regions)",
+        &segs,
+    );
+
     assert!(
-        count_lines(&hull) >= 1,
-        "Asymmetric blob should produce at least 1 bitangent line, got {}",
+        arcs.iter().any(|a| a.convex_outward),
+        "Should have convex arcs"
+    );
+    assert!(
+        arcs.iter().any(|a| !a.convex_outward),
+        "Should have concave arcs"
+    );
+    assert_eq!(
+        count_lines(&hull),
+        2,
+        "Wiggly 5seg should produce exactly 2 bitangent lines, got {}",
         count_lines(&hull)
     );
     assert_lines_are_supporting(&hull, &segs);
@@ -1841,8 +1896,8 @@ fn test_visual_two_adjacent_dips() {
     // The two adjacent dents form a single contiguous concave bay from 0° to 120°.
     // The algorithm must find at least one bitangent line bridging that bay.
     assert!(
-        count_lines(&hull) >= 1,
-        "Two adjacent dips should produce at least 1 bitangent line, got {}",
+        count_lines(&hull) == 1,
+        "Two adjacent dips should produce at 1 bitangent line, got {}",
         count_lines(&hull)
     );
 
@@ -1870,8 +1925,8 @@ fn test_visual_two_adjacent_dips_asymmetric() {
 
     // Even with asymmetric depths, the concave bay must still be bridged.
     assert!(
-        count_lines(&hull) >= 1,
-        "Asymmetric adjacent dips should produce at least 1 bitangent line, got {}",
+        count_lines(&hull) == 1,
+        "Asymmetric adjacent dips should produce 1 bitangent line, got {}",
         count_lines(&hull)
     );
 
@@ -1902,8 +1957,12 @@ fn test_shapes_are_closed() {
         ("deep_w_dents", make_deep_w_dents()),
         ("near_cusp", make_near_cusp()),
         ("asymmetric_blob", make_asymmetric_blob()),
+        ("wiggly_5seg", make_wiggly_5seg()),
         ("two_adjacent_dips", make_two_adjacent_dips()),
-        ("two_adjacent_dips_asymmetric", make_two_adjacent_dips_asymmetric()),
+        (
+            "two_adjacent_dips_asymmetric",
+            make_two_adjacent_dips_asymmetric(),
+        ),
     ];
 
     for (name, segs) in &shapes {
@@ -1942,8 +2001,12 @@ fn test_shapes_are_g1_continuous() {
         ("deep_w_dents", make_deep_w_dents()),
         ("near_cusp", make_near_cusp()),
         ("asymmetric_blob", make_asymmetric_blob()),
+        ("wiggly_5seg", make_wiggly_5seg()),
         ("two_adjacent_dips", make_two_adjacent_dips()),
-        ("two_adjacent_dips_asymmetric", make_two_adjacent_dips_asymmetric()),
+        (
+            "two_adjacent_dips_asymmetric",
+            make_two_adjacent_dips_asymmetric(),
+        ),
     ];
 
     for (name, segs) in &shapes {
@@ -1956,8 +2019,7 @@ fn test_shapes_are_g1_continuous() {
             let p0_next = segs[j].p0;
 
             // C0: p3 == p0_next
-            let c0_dist =
-                ((p3.x - p0_next.x).powi(2) + (p3.y - p0_next.y).powi(2)).sqrt();
+            let c0_dist = ((p3.x - p0_next.x).powi(2) + (p3.y - p0_next.y).powi(2)).sqrt();
             assert!(
                 c0_dist < 1e-10,
                 "Shape '{}' seg {}->{}: C0 break, p3={:?} != p0_next={:?}",

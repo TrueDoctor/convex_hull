@@ -140,13 +140,27 @@ pub fn find_candidate_pairs(arcs: &[MonotoneArc]) -> Vec<(usize, usize)> {
         let mut lo = a.theta_min();
         let mut hi = a.theta_max();
         // Normalize to [0, 2π)
-        while lo < 0.0 { lo += 2.0 * PI; hi += 2.0 * PI; }
-        while lo >= 2.0 * PI { lo -= 2.0 * PI; hi -= 2.0 * PI; }
+        while lo < 0.0 {
+            lo += 2.0 * PI;
+            hi += 2.0 * PI;
+        }
+        while lo >= 2.0 * PI {
+            lo -= 2.0 * PI;
+            hi -= 2.0 * PI;
+        }
 
         // Add the interval and its +2π duplicate
         for offset in [0.0, 2.0 * PI] {
-            events.push(Event { angle: lo + offset, arc_index: i, is_start: true });
-            events.push(Event { angle: hi + offset, arc_index: i, is_start: false });
+            events.push(Event {
+                angle: lo + offset,
+                arc_index: i,
+                is_start: true,
+            });
+            events.push(Event {
+                angle: hi + offset,
+                arc_index: i,
+                is_start: false,
+            });
         }
     }
 
@@ -163,7 +177,9 @@ pub fn find_candidate_pairs(arcs: &[MonotoneArc]) -> Vec<(usize, usize)> {
     for event in &events {
         if event.is_start {
             for &other in &active {
-                if other == event.arc_index { continue; }
+                if other == event.arc_index {
+                    continue;
+                }
                 let (a, b) = if event.arc_index < other {
                     (event.arc_index, other)
                 } else {
@@ -265,10 +281,7 @@ fn poly_scale(a: &[f64], s: f64) -> Vec<f64> {
 ///   = γ'_ix(t1) · γ'_jy(t2) - γ'_iy(t1) · γ'_jx(t2)
 ///
 /// Eq 2: γ'_i(t1) × (γ_j(t2) - γ_i(t1)) = 0
-fn build_bitangent_system(
-    arc_i: &CubicBez,
-    arc_j: &CubicBez,
-) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+fn build_bitangent_system(arc_i: &CubicBez, arc_j: &CubicBez) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
     let di = deriv_power_basis(arc_i); // [c0, c1, c2] Vec2
     let dj = deriv_power_basis(arc_j); // [c0, c1, c2] Vec2
     let gi = curve_power_basis(arc_i); // [d0, d1, d2, d3] Vec2
@@ -454,11 +467,7 @@ fn trim_poly(p: &[f64]) -> &[f64] {
 }
 
 /// Find bitangent parameters for a candidate pair of arcs.
-fn solve_bitangent_pair(
-    arcs: &[MonotoneArc],
-    arc_i: usize,
-    arc_j: usize,
-) -> Vec<Bitangent> {
+fn solve_bitangent_pair(arcs: &[MonotoneArc], arc_i: usize, arc_j: usize) -> Vec<Bitangent> {
     let cb_i = &arcs[arc_i].bezier;
     let cb_j = &arcs[arc_j].bezier;
 
@@ -483,7 +492,14 @@ fn solve_bitangent_pair(
                 let t1c = t1.clamp(0.0, 1.0);
 
                 let residual = eval_bivariate(&eq2, t1c, t2c);
-                if residual.abs() < 1e-6 {
+                // eq2 is γ'(t₁) × (γ(t₂) - γ(t₁)), which scales as O(L²)
+                // where L is the coordinate magnitude. Use relative tolerance.
+                let d = cb_i.deriv().eval(t1c);
+                let disp = cb_j.eval(t2c) - cb_i.eval(t1c);
+                let d_mag = (d.x * d.x + d.y * d.y).sqrt();
+                let disp_mag = (disp.x * disp.x + disp.y * disp.y).sqrt();
+                let scale = d_mag * disp_mag;
+                if residual.abs() < 1e-6 * scale.max(1.0) {
                     bitangents.push(Bitangent {
                         arc_i,
                         t_i: t1c,
@@ -547,27 +563,6 @@ fn validate_bitangent(bitangent: &Bitangent, arcs: &[MonotoneArc]) -> bool {
     is_supporting_line(bitangent.point_i, bitangent.point_j, arcs)
 }
 
-/// Count contiguous blocks of concave arcs on the path from `from` to `to`
-/// (exclusive of both endpoints), walking forward around the ring.
-fn count_concave_blocks(arcs: &[MonotoneArc], from: usize, to: usize) -> usize {
-    let n = arcs.len();
-    let mut blocks = 0;
-    let mut in_concave = false;
-    let mut idx = (from + 1) % n;
-    while idx != to {
-        if !arcs[idx].convex_outward {
-            if !in_concave {
-                blocks += 1;
-                in_concave = true;
-            }
-        } else {
-            in_concave = false;
-        }
-        idx = (idx + 1) % n;
-    }
-    blocks
-}
-
 /// Check that the entire curve lies on one side of the line through p1 and p2.
 fn is_supporting_line(p1: Point, p2: Point, arcs: &[MonotoneArc]) -> bool {
     let dir = p2 - p1;
@@ -580,7 +575,14 @@ fn is_supporting_line(p1: Point, p2: Point, arcs: &[MonotoneArc]) -> bool {
     let mut seen_negative = false;
 
     for arc in arcs {
-        if !check_side(&arc.bezier, p1, normal, &mut seen_positive, &mut seen_negative, 0) {
+        if !check_side(
+            &arc.bezier,
+            p1,
+            normal,
+            &mut seen_positive,
+            &mut seen_negative,
+            0,
+        ) {
             return false;
         }
     }
@@ -599,22 +601,45 @@ fn check_side(
     let mut has_neg = false;
     for cp in [cb.p0, cb.p1, cb.p2, cb.p3] {
         let d = (cp - line_point).dot(normal);
-        if d > 1e-8 { has_pos = true; }
-        if d < -1e-8 { has_neg = true; }
+        if d > 1e-8 {
+            has_pos = true;
+        }
+        if d < -1e-8 {
+            has_neg = true;
+        }
     }
 
     if has_pos && has_neg {
         // Control polygon straddles the line — subdivide to get tighter bounds
-        if depth > 20 { return true; }
+        if depth > 20 {
+            return true;
+        }
         let left = cb.subsegment(0.0..0.5);
         let right = cb.subsegment(0.5..1.0);
-        return check_side(&left, line_point, normal, seen_positive, seen_negative, depth + 1)
-            && check_side(&right, line_point, normal, seen_positive, seen_negative, depth + 1);
+        return check_side(
+            &left,
+            line_point,
+            normal,
+            seen_positive,
+            seen_negative,
+            depth + 1,
+        ) && check_side(
+            &right,
+            line_point,
+            normal,
+            seen_positive,
+            seen_negative,
+            depth + 1,
+        );
     }
 
     // All control points on one side (or on the line)
-    if has_pos { *seen_positive = true; }
-    if has_neg { *seen_negative = true; }
+    if has_pos {
+        *seen_positive = true;
+    }
+    if has_neg {
+        *seen_negative = true;
+    }
 
     !(*seen_positive && *seen_negative)
 }
@@ -640,89 +665,130 @@ fn segments_intersect(p1: Point, p2: Point, p3: Point, p4: Point) -> bool {
 
 /// Iteratively resolve intersecting bitangent lines.
 ///
-/// When two adjacent directed bitangent lines cross, replace them with a single
-/// directed bitangent that bridges the combined gap. The merged bitangent inherits
-/// its direction from the two parents: departure from the earlier one, arrival at
-/// the later one's destination.
-fn resolve_intersections(arcs: &[MonotoneArc], directed: &mut Vec<DirectedBitangent>, debug: bool) {
+/// When two bitangent lines cross, replace them with a single bitangent that
+/// bridges the combined gap. The merged bitangent connects the "outer" pair
+/// of contact arcs (first and last in ring order among the 4 contacts).
+fn resolve_intersections(arcs: &[MonotoneArc], bitangents: &mut Vec<Bitangent>, debug: bool) {
     const MAX_ITERATIONS: usize = 50;
+    let n = arcs.len();
 
     for iteration in 0..MAX_ITERATIONS {
-        if directed.len() < 2 {
+        if bitangents.len() < 2 {
             break;
         }
 
-        // Sort by departure position
-        directed.sort_by(|a, b| {
-            a.dep_arc
-                .cmp(&b.dep_arc)
-                .then_with(|| a.dep_t.partial_cmp(&b.dep_t).unwrap())
-        });
-
         let mut found = false;
-        for k in 0..directed.len() {
-            let k_next = (k + 1) % directed.len();
-            let dk = &directed[k];
-            let dk1 = &directed[k_next];
+        for k in 0..bitangents.len() {
+            for k2 in (k + 1)..bitangents.len() {
+                let bt1 = &bitangents[k];
+                let bt2 = &bitangents[k2];
 
-            if segments_intersect(dk.dep_point, dk.arr_point, dk1.dep_point, dk1.arr_point) {
-                if debug {
-                    eprintln!(
-                        "=== INTERSECTION iter={} between bt[{}] and bt[{}] ===",
-                        iteration, k, k_next
-                    );
-                    eprintln!(
-                        "  bt[{}]: dep=arc{}@{:.4} ({:.4},{:.4}) -> arr=arc{}@{:.4} ({:.4},{:.4})",
-                        k, dk.dep_arc, dk.dep_t,
-                        dk.dep_point.x, dk.dep_point.y,
-                        dk.arr_arc, dk.arr_t,
-                        dk.arr_point.x, dk.arr_point.y,
-                    );
-                    eprintln!(
-                        "  bt[{}]: dep=arc{}@{:.4} ({:.4},{:.4}) -> arr=arc{}@{:.4} ({:.4},{:.4})",
-                        k_next, dk1.dep_arc, dk1.dep_t,
-                        dk1.dep_point.x, dk1.dep_point.y,
-                        dk1.arr_arc, dk1.arr_t,
-                        dk1.arr_point.x, dk1.arr_point.y,
-                    );
-                    eprintln!(
-                        "  Merging: solve bitangent between arc {} and arc {}",
-                        dk.dep_arc, dk1.arr_arc
-                    );
-                }
-
-                let dep_arc = dk.dep_arc;
-                let arr_arc = dk1.arr_arc;
-
-                // Remove the two intersecting bitangents (higher index first)
-                let (rm_first, rm_second) = if k > k_next {
-                    (k, k_next)
-                } else {
-                    (k_next, k)
-                };
-                directed.remove(rm_first);
-                directed.remove(rm_second);
-
-                // Solve for replacement bitangent between the wider gap
-                let candidates = solve_bitangent_pair(arcs, dep_arc, arr_arc);
-                for bt in candidates {
-                    if is_supporting_line(bt.point_i, bt.point_j, arcs) {
-                        if debug {
-                            eprintln!(
-                                "  Replacement: arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4})",
-                                bt.arc_i, bt.arc_j, bt.t_i, bt.t_j,
-                                bt.point_i.x, bt.point_i.y, bt.point_j.x, bt.point_j.y,
-                            );
-                        }
-                        // Orientation is known: dep_arc → arr_arc
-                        directed.push(DirectedBitangent {
-                            dep_arc: bt.arc_i, dep_t: bt.t_i, dep_point: bt.point_i,
-                            arr_arc: bt.arc_j, arr_t: bt.t_j, arr_point: bt.point_j,
-                        });
+                if segments_intersect(bt1.point_i, bt1.point_j, bt2.point_i, bt2.point_j) {
+                    if debug {
+                        eprintln!(
+                            "=== INTERSECTION iter={} between bt[{}] and bt[{}] ===",
+                            iteration, k, k2
+                        );
+                        eprintln!(
+                            "  bt[{}]: arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4})",
+                            k,
+                            bt1.arc_i,
+                            bt1.arc_j,
+                            bt1.t_i,
+                            bt1.t_j,
+                            bt1.point_i.x,
+                            bt1.point_i.y,
+                            bt1.point_j.x,
+                            bt1.point_j.y,
+                        );
+                        eprintln!(
+                            "  bt[{}]: arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4})",
+                            k2,
+                            bt2.arc_i,
+                            bt2.arc_j,
+                            bt2.t_i,
+                            bt2.t_j,
+                            bt2.point_i.x,
+                            bt2.point_i.y,
+                            bt2.point_j.x,
+                            bt2.point_j.y,
+                        );
                     }
-                }
 
-                found = true;
+                    // Collect the 4 contact arc positions and sort by ring position
+                    let mut contacts: Vec<(usize, f64)> = vec![
+                        (bt1.arc_i, bt1.t_i),
+                        (bt1.arc_j, bt1.t_j),
+                        (bt2.arc_i, bt2.t_i),
+                        (bt2.arc_j, bt2.t_j),
+                    ];
+                    contacts
+                        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.partial_cmp(&b.1).unwrap()));
+
+                    // The outer pair is the one with the largest gap between them
+                    // (going the short way around the ring). Find the pair with
+                    // the largest gap in the ring between consecutive sorted contacts.
+                    let mut max_gap = 0.0_f64;
+                    let mut gap_after = 0; // the index in contacts after which the max gap is
+                    for ci in 0..4 {
+                        let ci_next = (ci + 1) % 4;
+                        let gap = if contacts[ci_next].0 > contacts[ci].0 {
+                            (contacts[ci_next].0 - contacts[ci].0) as f64
+                                + (contacts[ci_next].1 - contacts[ci].1)
+                        } else if contacts[ci_next].0 == contacts[ci].0 {
+                            contacts[ci_next].1 - contacts[ci].1
+                        } else {
+                            // wrap around
+                            (n - contacts[ci].0 + contacts[ci_next].0) as f64
+                                + (contacts[ci_next].1 - contacts[ci].1)
+                        };
+                        if gap > max_gap {
+                            max_gap = gap;
+                            gap_after = ci;
+                        }
+                    }
+
+                    // The outer pair straddles the largest gap
+                    let outer_a = contacts[gap_after];
+                    let outer_b = contacts[(gap_after + 1) % 4];
+
+                    if debug {
+                        eprintln!(
+                            "  Merging: solve bitangent between arc {} and arc {}",
+                            outer_a.0, outer_b.0
+                        );
+                    }
+
+                    // Remove the two intersecting bitangents (higher index first)
+                    bitangents.remove(k2);
+                    bitangents.remove(k);
+
+                    // Solve for replacement bitangent between the wider gap
+                    let candidates = solve_bitangent_pair(arcs, outer_a.0, outer_b.0);
+                    for bt in candidates {
+                        if is_supporting_line(bt.point_i, bt.point_j, arcs) {
+                            if debug {
+                                eprintln!(
+                                    "  Replacement: arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4})",
+                                    bt.arc_i,
+                                    bt.arc_j,
+                                    bt.t_i,
+                                    bt.t_j,
+                                    bt.point_i.x,
+                                    bt.point_i.y,
+                                    bt.point_j.x,
+                                    bt.point_j.y,
+                                );
+                            }
+                            bitangents.push(bt);
+                        }
+                    }
+
+                    found = true;
+                    break;
+                }
+            }
+            if found {
                 break;
             }
         }
@@ -733,67 +799,70 @@ fn resolve_intersections(arcs: &[MonotoneArc], directed: &mut Vec<DirectedBitang
     }
 }
 
-// ─── Step 6: Assemble Hull ───
+// ─── Step 6: Walk-Based Hull Assembly ───
 
-/// A directed bitangent: departs from (dep_arc, dep_t) and arrives at (arr_arc, arr_t).
-#[derive(Clone, Debug)]
-struct DirectedBitangent {
-    dep_arc: usize,
-    dep_t: f64,
-    dep_point: Point,
-    arr_arc: usize,
-    arr_t: f64,
-    arr_point: Point,
-}
+/// Find the point with maximum x across all arcs. Returns (arc_index, t, point).
+fn find_rightmost_point(arcs: &[MonotoneArc]) -> (usize, f64, Point) {
+    let mut best_arc = 0;
+    let mut best_t = 0.0;
+    let mut best_point = arcs[0].bezier.eval(0.0);
 
-/// Determine bitangent direction by finding which side has exactly one
-/// contiguous concave block (the bridged gap). Departure is on the near
-/// side of the gap, arrival on the far side.
-fn orient_bitangent(bt: &Bitangent, arcs: &[MonotoneArc]) -> DirectedBitangent {
-    let n = arcs.len();
-    let forward_blocks = count_concave_blocks(arcs, bt.arc_i, bt.arc_j);
-    let backward_blocks = count_concave_blocks(arcs, bt.arc_j, bt.arc_i);
+    for (i, arc) in arcs.iter().enumerate() {
+        // For a cubic bezier, find x-extrema by solving dx/dt = 0
+        let cb = &arc.bezier;
+        let d = deriv_power_basis(cb);
+        // dx/dt = d[0].x + d[1].x * t + d[2].x * t^2
+        // This is a quadratic in t
+        let a_coeff = d[2].x;
+        let b_coeff = d[1].x;
+        let c_coeff = d[0].x;
 
-    // The bridged side has exactly 1 concave block (guaranteed by validate_bitangent).
-    // If both have 1, pick the shorter path.
-    let bridge_forward = if forward_blocks == 1 && backward_blocks != 1 {
-        true
-    } else if backward_blocks == 1 && forward_blocks != 1 {
-        false
-    } else {
-        // Tie-break: shorter path
-        let fwd_len = {
-            let mut c = 0;
-            let mut idx = (bt.arc_i + 1) % n;
-            while idx != bt.arc_j { c += 1; idx = (idx + 1) % n; }
-            c
-        };
-        let bwd_len = {
-            let mut c = 0;
-            let mut idx = (bt.arc_j + 1) % n;
-            while idx != bt.arc_i { c += 1; idx = (idx + 1) % n; }
-            c
-        };
-        fwd_len <= bwd_len
-    };
-
-    if bridge_forward {
-        // Bridged gap goes forward from arc_i to arc_j
-        DirectedBitangent {
-            dep_arc: bt.arc_i, dep_t: bt.t_i, dep_point: bt.point_i,
-            arr_arc: bt.arc_j, arr_t: bt.t_j, arr_point: bt.point_j,
+        let mut candidates = vec![0.0, 1.0];
+        if a_coeff.abs() > 1e-15 {
+            let disc = b_coeff * b_coeff - 4.0 * a_coeff * c_coeff;
+            if disc >= 0.0 {
+                let sqrt_disc = disc.sqrt();
+                let t1 = (-b_coeff + sqrt_disc) / (2.0 * a_coeff);
+                let t2 = (-b_coeff - sqrt_disc) / (2.0 * a_coeff);
+                if t1 > TOL && t1 < 1.0 - TOL {
+                    candidates.push(t1);
+                }
+                if t2 > TOL && t2 < 1.0 - TOL {
+                    candidates.push(t2);
+                }
+            }
+        } else if b_coeff.abs() > 1e-15 {
+            let t1 = -c_coeff / b_coeff;
+            if t1 > TOL && t1 < 1.0 - TOL {
+                candidates.push(t1);
+            }
         }
-    } else {
-        // Bridged gap goes backward (arc_j to arc_i)
-        DirectedBitangent {
-            dep_arc: bt.arc_j, dep_t: bt.t_j, dep_point: bt.point_j,
-            arr_arc: bt.arc_i, arr_t: bt.t_i, arr_point: bt.point_i,
+
+        for &t in &candidates {
+            let pt = cb.eval(t);
+            if pt.x > best_point.x {
+                best_arc = i;
+                best_t = t;
+                best_point = pt;
+            }
         }
     }
+
+    (best_arc, best_t, best_point)
 }
 
-fn assemble_hull(arcs: &[MonotoneArc], directed: &[DirectedBitangent]) -> Vec<HullSegment> {
-    if directed.is_empty() {
+/// A contact event: one endpoint of a bitangent on the arc ring.
+#[derive(Clone, Debug)]
+struct ContactEvent {
+    arc_index: usize,
+    t: f64,
+    bt_index: usize,
+    is_i_side: bool, // true if this is the (arc_i, t_i) side of the bitangent
+}
+
+/// Walk-based hull assembly. Determines bitangent orientation during the walk.
+fn assemble_hull(arcs: &[MonotoneArc], bitangents: &[Bitangent], debug: bool) -> Vec<HullSegment> {
+    if bitangents.is_empty() {
         return arcs
             .iter()
             .enumerate()
@@ -806,71 +875,160 @@ fn assemble_hull(arcs: &[MonotoneArc], directed: &[DirectedBitangent]) -> Vec<Hu
             .collect();
     }
 
-    // Build events: each event is a point on the curve with a global position
-    // (arc_index, t) and an action (departure or arrival).
-    #[derive(Clone, Debug)]
-    struct Event {
-        arc_index: usize,
-        t: f64,
-        is_departure: bool,
-        bt_index: usize,
-    }
+    let n = arcs.len();
 
-    let mut events: Vec<Event> = Vec::new();
-    for (bi, dbt) in directed.iter().enumerate() {
-        events.push(Event { arc_index: dbt.dep_arc, t: dbt.dep_t, is_departure: true, bt_index: bi });
-        events.push(Event { arc_index: dbt.arr_arc, t: dbt.arr_t, is_departure: false, bt_index: bi });
+    // Build sorted contact events
+    let mut contacts: Vec<ContactEvent> = Vec::new();
+    for (bi, bt) in bitangents.iter().enumerate() {
+        contacts.push(ContactEvent {
+            arc_index: bt.arc_i,
+            t: bt.t_i,
+            bt_index: bi,
+            is_i_side: true,
+        });
+        contacts.push(ContactEvent {
+            arc_index: bt.arc_j,
+            t: bt.t_j,
+            bt_index: bi,
+            is_i_side: false,
+        });
     }
-
-    // Sort by position along the curve
-    events.sort_by(|a, b| {
-        a.arc_index.cmp(&b.arc_index)
+    contacts.sort_by(|a, b| {
+        a.arc_index
+            .cmp(&b.arc_index)
             .then_with(|| a.t.partial_cmp(&b.t).unwrap())
-            .then_with(|| a.is_departure.cmp(&b.is_departure)) // arrivals before departures at same point
     });
 
-    // Find a starting point: an arrival event (we know the hull is "on" after an arrival)
-    let start_event = events.iter().position(|e| !e.is_departure).unwrap_or(0);
-    let n_events = events.len();
+    // Find starting point: rightmost point on any convex arc (guaranteed on hull)
+    let (start_arc, start_t, _start_point) = find_rightmost_point(arcs);
+
+    if debug {
+        eprintln!("=== WALK: start at arc {} t={:.4} ===", start_arc, start_t);
+    }
 
     let mut segments = Vec::new();
-    let mut on_hull = false;
-    let mut current_arc = 0;
-    let mut current_t = 0.0;
+    let mut cur_arc = start_arc;
+    let mut cur_t = start_t;
+    let mut used_bitangents = vec![false; bitangents.len()];
+    let max_steps = n * 2 + bitangents.len() * 2 + 10; // safety bound
 
-    // Process events starting from the first arrival
-    for step in 0..n_events {
-        let ei = (start_event + step) % n_events;
-        let event = &events[ei];
+    for _step in 0..max_steps {
+        // Find the next contact event ahead of (cur_arc, cur_t) walking forward
+        let next_contact = find_next_contact(&contacts, cur_arc, cur_t, n, &used_bitangents);
 
-        if !event.is_departure && !on_hull {
-            // Arriving from a bitangent line
-            let dbt = &directed[event.bt_index];
-            segments.push(HullSegment::Line {
-                start: dbt.dep_point,
-                end: dbt.arr_point,
-                arc1_index: dbt.dep_arc,
-                t1: dbt.dep_t,
-                arc2_index: dbt.arr_arc,
-                t2: dbt.arr_t,
-            });
-            current_arc = event.arc_index;
-            current_t = event.t;
-            on_hull = true;
-        } else if event.is_departure && on_hull {
-            // Emit arc segments from current position to this departure point
-            emit_arc_segments(&mut segments, arcs, current_arc, current_t, event.arc_index, event.t);
-            on_hull = false;
+        match next_contact {
+            Some(contact) => {
+                // Emit arc segments from current position to the contact point
+                emit_arc_segments(
+                    &mut segments,
+                    arcs,
+                    cur_arc,
+                    cur_t,
+                    contact.arc_index,
+                    contact.t,
+                );
+
+                // Mark this bitangent as used
+                used_bitangents[contact.bt_index] = true;
+
+                // Jump to the other side of the bitangent
+                let bt = &bitangents[contact.bt_index];
+                let (jump_arc, jump_t, jump_from_point, jump_to_point) = if contact.is_i_side {
+                    (bt.arc_j, bt.t_j, bt.point_i, bt.point_j)
+                } else {
+                    (bt.arc_i, bt.t_i, bt.point_j, bt.point_i)
+                };
+
+                if debug {
+                    eprintln!(
+                        "  WALK: depart arc{}@{:.4} -> arrive arc{}@{:.4} (bt {})",
+                        contact.arc_index, contact.t, jump_arc, jump_t, contact.bt_index
+                    );
+                }
+
+                // Emit the bitangent line segment
+                segments.push(HullSegment::Line {
+                    start: jump_from_point,
+                    end: jump_to_point,
+                    arc1_index: contact.arc_index,
+                    t1: contact.t,
+                    arc2_index: jump_arc,
+                    t2: jump_t,
+                });
+
+                cur_arc = jump_arc;
+                cur_t = jump_t;
+
+                // Check if we've returned to the start
+                if cur_arc == start_arc && (cur_t - start_t).abs() < 1e-8 {
+                    break;
+                }
+            }
+            None => {
+                // No more contacts ahead — emit arcs back to start and finish
+                emit_arc_segments(&mut segments, arcs, cur_arc, cur_t, start_arc, start_t);
+                break;
+            }
         }
     }
 
-    // Close: emit arcs from last position back to first arrival
-    if on_hull {
-        let first_arrival = &events[start_event];
-        emit_arc_segments(&mut segments, arcs, current_arc, current_t, first_arrival.arc_index, first_arrival.t);
+    segments
+}
+
+/// Find the next unused contact event after (cur_arc, cur_t) walking forward around the ring.
+fn find_next_contact(
+    contacts: &[ContactEvent],
+    cur_arc: usize,
+    cur_t: f64,
+    n_arcs: usize,
+    used: &[bool],
+) -> Option<ContactEvent> {
+    // Search forward from (cur_arc, cur_t), wrapping around the full ring
+    // We need to find the contact that comes first when walking forward.
+    let mut best: Option<(f64, &ContactEvent)> = None; // (distance, contact)
+
+    for c in contacts {
+        if used[c.bt_index] {
+            continue;
+        }
+
+        // Compute forward distance from (cur_arc, cur_t) to (c.arc_index, c.t)
+        let dist = ring_distance(cur_arc, cur_t, c.arc_index, c.t, n_arcs);
+        if dist < TOL {
+            continue;
+        } // skip contacts at the current position
+
+        match &best {
+            Some((best_dist, _)) => {
+                if dist < *best_dist {
+                    best = Some((dist, c));
+                }
+            }
+            None => {
+                best = Some((dist, c));
+            }
+        }
     }
 
-    segments
+    best.map(|(_, c)| c.clone())
+}
+
+/// Compute forward distance from (arc1, t1) to (arc2, t2) on the arc ring.
+fn ring_distance(arc1: usize, t1: f64, arc2: usize, t2: f64, n_arcs: usize) -> f64 {
+    if arc1 == arc2 {
+        let dt = t2 - t1;
+        if dt > TOL {
+            return dt;
+        }
+        // Wrap around the full ring
+        return (n_arcs as f64) - t1 + t2;
+    }
+    let arc_diff = if arc2 > arc1 {
+        arc2 - arc1
+    } else {
+        n_arcs - arc1 + arc2
+    };
+    (arc_diff as f64) - t1 + t2
 }
 
 /// Emit arc hull segments walking forward from (arc_from, t_from) to (arc_to, t_to),
@@ -945,9 +1103,17 @@ fn convex_hull_impl(segments: &[CubicBez], debug: bool) -> Vec<HullSegment> {
         for (i, a) in arcs.iter().enumerate() {
             eprintln!(
                 "  arc[{}]: seg={} t=[{:.4},{:.4}] θ=[{:.4},{:.4}] convex={}  p0={:.4},{:.4} p3={:.4},{:.4}",
-                i, a.original_segment, a.original_t_start, a.original_t_end,
-                a.theta_start, a.theta_end, a.convex_outward,
-                a.bezier.p0.x, a.bezier.p0.y, a.bezier.p3.x, a.bezier.p3.y,
+                i,
+                a.original_segment,
+                a.original_t_start,
+                a.original_t_end,
+                a.theta_start,
+                a.theta_end,
+                a.convex_outward,
+                a.bezier.p0.x,
+                a.bezier.p0.y,
+                a.bezier.p3.x,
+                a.bezier.p3.y,
             );
         }
     }
@@ -964,8 +1130,42 @@ fn convex_hull_impl(segments: &[CubicBez], debug: bool) -> Vec<HullSegment> {
     let mut bitangents = Vec::new();
     for (i, j) in &pairs {
         let candidates = solve_bitangent_pair(&arcs, *i, *j);
+        if debug && candidates.is_empty() {
+            let cb_i = &arcs[*i].bezier;
+            let cb_j = &arcs[*j].bezier;
+            let (eq1, eq2) = build_bitangent_system(cb_i, cb_j);
+            let resultant = sylvester_resultant(&eq1, &eq2);
+            let trimmed = trim_poly(&resultant);
+            eprintln!("=== SOLVE pair ({}, {}) → 0 candidates ===", i, j);
+            eprintln!(
+                "  resultant degree={} zero={}",
+                trimmed.len().saturating_sub(1),
+                is_zero_poly(trimmed)
+            );
+            if !is_zero_poly(trimmed) {
+                let result_poly = PolyDyn::new(trimmed.iter().copied());
+                let t1_roots = result_poly.roots_between(0.0, 1.0, TOL);
+                eprintln!("  t1_roots={:?}", t1_roots);
+                for &t1 in &t1_roots {
+                    let t2_roots = back_substitute_t2(&eq1, t1);
+                    eprintln!("  t1={:.6} → t2_roots={:?}", t1, t2_roots);
+                    for t2 in &t2_roots {
+                        let t2c = t2.clamp(0.0, 1.0);
+                        let t1c = t1.clamp(0.0, 1.0);
+                        let res1 = eval_bivariate(&eq1, t1c, t2c);
+                        let res2 = eval_bivariate(&eq2, t1c, t2c);
+                        eprintln!("    t2={:.6} res1={:.6e} res2={:.6e}", t2, res1, res2);
+                    }
+                }
+            }
+        }
         if debug && !candidates.is_empty() {
-            eprintln!("=== SOLVE pair ({}, {}) → {} candidates ===", i, j, candidates.len());
+            eprintln!(
+                "=== SOLVE pair ({}, {}) → {} candidates ===",
+                i,
+                j,
+                candidates.len()
+            );
             for bt in &candidates {
                 eprintln!(
                     "  t_i={:.6} t_j={:.6}  pi=({:.4},{:.4}) pj=({:.4},{:.4})",
@@ -978,8 +1178,14 @@ fn convex_hull_impl(segments: &[CubicBez], debug: bool) -> Vec<HullSegment> {
             if debug {
                 eprintln!(
                     "  VALIDATE arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4}) → {}",
-                    bt.arc_i, bt.arc_j, bt.t_i, bt.t_j,
-                    bt.point_i.x, bt.point_i.y, bt.point_j.x, bt.point_j.y,
+                    bt.arc_i,
+                    bt.arc_j,
+                    bt.t_i,
+                    bt.t_j,
+                    bt.point_i.x,
+                    bt.point_i.y,
+                    bt.point_j.x,
+                    bt.point_j.y,
                     if valid { "ACCEPT" } else { "REJECT" },
                 );
             }
@@ -993,30 +1199,29 @@ fn convex_hull_impl(segments: &[CubicBez], debug: bool) -> Vec<HullSegment> {
         eprintln!("=== INITIAL BITANGENTS ({}) ===", bitangents.len());
     }
 
-    // Orient single-dent bitangents
-    let mut directed: Vec<DirectedBitangent> = bitangents
-        .iter()
-        .map(|bt| orient_bitangent(bt, &arcs))
-        .collect();
-
-    // Step 5: Resolve intersecting bitangent lines (merged bitangents get
-    // their orientation directly from the crossing pair — no re-orientation needed)
-    resolve_intersections(&arcs, &mut directed, debug);
+    // Step 5: Resolve intersecting bitangent lines (undirected)
+    resolve_intersections(&arcs, &mut bitangents, debug);
 
     if debug {
-        eprintln!("=== FINAL DIRECTED BITANGENTS ({}) ===", directed.len());
-        for (i, dbt) in directed.iter().enumerate() {
+        eprintln!("=== FINAL BITANGENTS ({}) ===", bitangents.len());
+        for (i, bt) in bitangents.iter().enumerate() {
             eprintln!(
-                "  dbt[{}]: dep=arc{}@{:.4} ({:.4},{:.4}) -> arr=arc{}@{:.4} ({:.4},{:.4})",
-                i, dbt.dep_arc, dbt.dep_t,
-                dbt.dep_point.x, dbt.dep_point.y,
-                dbt.arr_arc, dbt.arr_t,
-                dbt.arr_point.x, dbt.arr_point.y,
+                "  bt[{}]: arc({},{}) t=({:.4},{:.4}) pi=({:.4},{:.4}) pj=({:.4},{:.4})",
+                i,
+                bt.arc_i,
+                bt.arc_j,
+                bt.t_i,
+                bt.t_j,
+                bt.point_i.x,
+                bt.point_i.y,
+                bt.point_j.x,
+                bt.point_j.y,
             );
         }
     }
 
-    assemble_hull(&arcs, &directed)
+    // Step 6: Walk-based assembly (determines orientation during walk)
+    assemble_hull(&arcs, &bitangents, debug)
 }
 
 #[cfg(test)]
@@ -1050,8 +1255,11 @@ mod tests {
                         let t = i as f64 / 20.0;
                         let pt = cb.eval(t);
                         let d = (pt - *start).dot(normal);
-                        if d > 1e-6 { pos += 1; }
-                        else if d < -1e-6 { neg += 1; }
+                        if d > 1e-6 {
+                            pos += 1;
+                        } else if d < -1e-6 {
+                            neg += 1;
+                        }
                     }
                 }
                 assert!(
@@ -1084,13 +1292,17 @@ mod tests {
             CubicBez::new((-1.0, 0.0), (-1.0, -k), (-k, -1.0), (0.0, -1.0)),
             // Seg A: (0,-1) → (0.5,-0.5), tangent starts horizontal right, ends at 45°
             CubicBez::new(
-                (0.0, -1.0), (h, -1.0),
-                (0.5 - h * s2, -0.5 - h * s2), (0.5, -0.5),
+                (0.0, -1.0),
+                (h, -1.0),
+                (0.5 - h * s2, -0.5 - h * s2),
+                (0.5, -0.5),
             ),
             // Seg B: (0.5,-0.5) → (1,0), tangent starts at 45°, ends vertical up
             CubicBez::new(
-                (0.5, -0.5), (0.5 + h * s2, -0.5 + h * s2),
-                (1.0, -h), (1.0, 0.0),
+                (0.5, -0.5),
+                (0.5 + h * s2, -0.5 + h * s2),
+                (1.0, -h),
+                (1.0, 0.0),
             ),
         ]
     }
@@ -1130,8 +1342,11 @@ mod tests {
         assert!(arcs.iter().any(|a| a.convex_outward));
         assert!(arcs.iter().any(|a| !a.convex_outward));
 
-        let hull = convex_hull_debug(&segs);
-        assert!(count_lines(&hull) >= 1, "Dent should produce at least one bitangent");
+        let hull = convex_hull(&segs);
+        assert!(
+            count_lines(&hull) >= 1,
+            "Dent should produce at least one bitangent"
+        );
         assert!(count_arcs(&hull) >= 1);
         assert_lines_are_supporting(&hull, &segs);
     }
@@ -1150,31 +1365,46 @@ mod tests {
             // At (-0.5,0.5): tangent direction = (-1,-1)/√2
             // At (-1,0): tangent = (0,-k) = vertical down
             CubicBez::new(
-                (0.0, 1.0), (-h, 1.0),
-                (-0.5 + h * s2, 0.5 + h * s2), (-0.5, 0.5),
+                (0.0, 1.0),
+                (-h, 1.0),
+                (-0.5 + h * s2, 0.5 + h * s2),
+                (-0.5, 0.5),
             ),
             CubicBez::new(
-                (-0.5, 0.5), (-0.5 - h * s2, 0.5 - h * s2),
-                (-1.0, h), (-1.0, 0.0),
+                (-0.5, 0.5),
+                (-0.5 - h * s2, 0.5 - h * s2),
+                (-1.0, h),
+                (-1.0, 0.0),
             ),
             // Q3: (-1,0) → (0,-1), normal circle arc
             CubicBez::new((-1.0, 0.0), (-1.0, -k), (-k, -1.0), (0.0, -1.0)),
             // Q4 dent: (0,-1) → (0.5,-0.5) → (1,0)
             CubicBez::new(
-                (0.0, -1.0), (h, -1.0),
-                (0.5 - h * s2, -0.5 - h * s2), (0.5, -0.5),
+                (0.0, -1.0),
+                (h, -1.0),
+                (0.5 - h * s2, -0.5 - h * s2),
+                (0.5, -0.5),
             ),
             CubicBez::new(
-                (0.5, -0.5), (0.5 + h * s2, -0.5 + h * s2),
-                (1.0, -h), (1.0, 0.0),
+                (0.5, -0.5),
+                (0.5 + h * s2, -0.5 + h * s2),
+                (1.0, -h),
+                (1.0, 0.0),
             ),
         ];
 
         let arcs = split_at_inflections(&segs);
-        assert!(arcs.iter().any(|a| !a.convex_outward), "Should have concave arcs");
+        assert!(
+            arcs.iter().any(|a| !a.convex_outward),
+            "Should have concave arcs"
+        );
 
         let hull = convex_hull(&segs);
-        assert!(count_lines(&hull) >= 2, "Two dents should produce at least 2 bitangents, got {}", count_lines(&hull));
+        assert!(
+            count_lines(&hull) >= 2,
+            "Two dents should produce at least 2 bitangents, got {}",
+            count_lines(&hull)
+        );
         assert_lines_are_supporting(&hull, &segs);
     }
 }
